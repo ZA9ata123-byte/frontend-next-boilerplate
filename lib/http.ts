@@ -1,44 +1,52 @@
-import axios from "axios";
+// frontend-next-boilerplate/lib/http.ts
+import axios, { AxiosInstance } from "axios";
 
-let accessToken: string | null = null;
-export function setAccessToken(t: string | null) { accessToken = t; }
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") || "http://localhost:8000";
 
-export const http = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_BASE,
+// عميل Axios موحّد
+export const http: AxiosInstance = axios.create({
+  baseURL: `${API_BASE}/api`,
+  withCredentials: false, // شغالين بـ Bearer token، ماشي كوكيز
+  headers: {
+    Accept: "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  },
 });
 
-http.interceptors.request.use((cfg) => {
-  if (accessToken) cfg.headers.Authorization = `Bearer ${accessToken}`;
-  return cfg;
-});
-
-let refreshing: Promise<string | null> | null = null;
-async function refreshAccess(): Promise<string | null> {
-  if (!refreshing) {
-    refreshing = fetch("/api/auth/refresh", { method: "POST" })
-      .then(async (r) => {
-        if (!r.ok) return null;
-        const data = await r.json();
-        setAccessToken(data.accessToken || null);
-        return data.accessToken || null;
-      })
-      .finally(() => { refreshing = null; });
-  }
-  return refreshing;
+// ---------- Token helpers ----------
+export function getAccessToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem("access_token");
 }
 
-http.interceptors.response.use(
-  (r) => r,
-  async (err) => {
-    const cfg = err?.config;
-    if (err?.response?.status === 401 && !cfg?._retry) {
-      cfg._retry = true;
-      const newTok = await refreshAccess();
-      if (newTok) {
-        cfg.headers.Authorization = `Bearer ${newTok}`;
-        return http(cfg);
-      }
+export function setAccessToken(token: string | null) {
+  if (typeof window !== "undefined") {
+    if (token) {
+      window.localStorage.setItem("access_token", token);
+      http.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+    } else {
+      window.localStorage.removeItem("access_token");
+      delete http.defaults.headers.common["Authorization"];
     }
-    return Promise.reject(err);
+  } else {
+    // SSR: حدّث الهيدر على إنترسبتر الطلب فقط
+    if (token) http.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+    else delete http.defaults.headers.common["Authorization"];
   }
-);
+}
+
+export function clearAccessToken() {
+  setAccessToken(null);
+}
+
+// إنترسبتور: يحقن التوكن تلقائياً إذا موجود
+http.interceptors.request.use((cfg) => {
+  const t =
+    (cfg.headers as any)?.Authorization?.toString().replace(/^Bearer\s+/i, "") ||
+    getAccessToken();
+  if (t) {
+    cfg.headers = { ...(cfg.headers || {}), Authorization: `Bearer ${t}` };
+  }
+  return cfg;
+});
